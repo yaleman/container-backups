@@ -10,6 +10,14 @@ Env vars:
 
 - POSTGRESQL_SERVER - the hostname
 
+## MySQL / MariaDB backup
+
+Set `BACKUP_NAME`, `DB_SERVER`, `DB_USER`, and `DB_PASS`. The default is
+to dump all databases. Set `DB_NAME` to dump one database with
+`--single-transaction` and `--quick`. For servers that do not support TLS on
+the database connection, set `DB_SKIP_SSL=true`; the default leaves the
+client's normal TLS behaviour alone.
+
 ## S3 backup
 
 - Backs up a file to S3, in a bucket and optional path. Will automagically rotate out old files.
@@ -26,8 +34,14 @@ Environment variables (all S3 settings use the `S3_BACKUP_` prefix):
 - `S3_BACKUP_USE_FILE_PATH` - use the UTC timestamp in the filename when true;
   otherwise use S3 `LastModified` (default).
 - `S3_BACKUP_ENDPOINT_URL` - optional S3-compatible endpoint.
+- `S3_BACKUP_MULTIPART_MIB` - optional multipart threshold and part size in
+  MiB (5–5120). Sends one part at a time when set. Unset uses boto3 defaults.
+- `S3_BACKUP_VERIFY_UPLOAD` - check the uploaded object size using S3 HEAD
+  before reporting success; default false.
+- `S3_BACKUP_CLEANUP_ENABLED` - whether to rotate old backups; default true.
+  Set false for an upload-only job.
 
-The command attempts upload first, then runs cleanup whether upload succeeds or
+The command attempts upload first, then runs cleanup if enabled, whether upload succeeds or
 fails. It returns success only when both operations succeed; cleanup success does
 not hide an upload failure, and if both fail both errors are reported. A full
 destination can therefore reclaim expired backups after the failed upload, but

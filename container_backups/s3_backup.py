@@ -9,6 +9,7 @@ from typing import Optional
 import boto3
 import re
 import boto3.session
+from boto3.s3.transfer import TransferConfig
 from botocore.client import Config as BotocoreConfig
 from botocore.client import BaseClient
 from pydantic import Field, field_validator
@@ -26,6 +27,9 @@ class Config(BaseSettings):
     min_files: int = Field(default=7, ge=0)
     endpoint_url: Optional[str] = None
     use_file_path: bool = Field(default=False)
+    multipart_mib: int | None = Field(default=None, ge=5, le=5120)
+    verify_upload: bool = False
+    cleanup_enabled: bool = True
 
     show_config: bool = Field(default=False)
 
@@ -104,7 +108,7 @@ def clean_up_old_files(
     deleted = 0
     for start in range(0, len(files_to_remove), 1000):
         batch = files_to_remove[start : start + 1000]
-        response = s3.delete_objects(
+        response = s3.delete_objects(  # ty: ignore[unresolved-attribute]
             Bucket=config.bucket_name,
             Delete={"Objects": [{"Key": key} for key in batch]},
         )
@@ -128,11 +132,32 @@ def upload_file(s3: BaseClient, config: Config) -> None:
     if key.startswith("/"):
         key = key[1:]
 
+    upload_options = {}
+    if config.multipart_mib is not None:
+        part_size = config.multipart_mib * 1024**2
+        upload_options["Config"] = TransferConfig(
+            multipart_threshold=part_size,
+            multipart_chunksize=part_size,
+            max_concurrency=1,
+        )
+
     s3.upload_file(  # type: ignore
         Filename=config.filename,
         Bucket=config.bucket_name,
         Key=key,
+        **upload_options,
     )
+    if config.verify_upload:
+        local_size = Path(config.filename).stat().st_size
+        metadata = s3.head_object(Bucket=config.bucket_name, Key=key)  # ty: ignore[unresolved-attribute]
+        remote_size = metadata["ContentLength"]
+        if local_size != remote_size:
+            raise RuntimeError(
+                f"Uploaded backup size mismatch: local={local_size}, remote={remote_size}"
+            )
+        print(
+            f"Uploaded and verified s3://{config.bucket_name}/{key} ({local_size} bytes)"
+        )
 
 
 class BackupError(RuntimeError):
@@ -152,7 +177,7 @@ class BackupError(RuntimeError):
 
 
 def main() -> Optional[int]:
-    """Attempt upload, always attempt cleanup, and fail if either operation fails."""
+    """Attempt upload and any enabled cleanup, reporting both failures."""
 
     try:
         config = Config.model_validate({})
@@ -208,10 +233,11 @@ def main() -> Optional[int]:
 
     # Cleanup must run after the upload attempt, including when the destination
     # is full. Its outcome must not mask a failed upload (or vice versa).
-    try:
-        deleted = clean_up_old_files(s3=s3, config=config)
-    except Exception as error:
-        cleanup_error = error
+    if config.cleanup_enabled:
+        try:
+            deleted = clean_up_old_files(s3=s3, config=config)
+        except Exception as error:
+            cleanup_error = error
 
     if upload_error is not None or cleanup_error is not None:
         raise BackupError(upload_error, cleanup_error) from (

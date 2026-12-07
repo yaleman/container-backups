@@ -394,3 +394,49 @@ def test_local_directory_prevents_any_s3_calls(
     with pytest.raises(SystemExit):
         backup.cli()
     session.assert_not_called()
+
+
+def test_multipart_options_are_opt_in(
+    monkeypatch: pytest.MonkeyPatch, config: backup.Config
+) -> None:
+    s3 = Mock()
+    backup.upload_file(s3, config)
+    assert "Config" not in s3.upload_file.call_args.kwargs
+
+    monkeypatch.setenv("S3_BACKUP_FILENAME", config.filename)
+    monkeypatch.setenv("S3_BACKUP_BUCKET_NAME", config.bucket_name)
+    monkeypatch.setenv("S3_BACKUP_MULTIPART_MIB", "100")
+    loaded = backup.Config.model_validate({})
+    backup.upload_file(s3, loaded)
+    transfer = s3.upload_file.call_args.kwargs["Config"]
+    assert transfer.multipart_threshold == transfer.multipart_chunksize == 100 * 1024**2
+    assert transfer.max_request_concurrency == 1
+
+
+@pytest.mark.parametrize("value", [4, 5121])
+def test_multipart_size_rejects_sizes_outside_s3_limits(
+    config: backup.Config, value: int
+) -> None:
+    with pytest.raises(ValidationError):
+        backup.Config.model_validate(config.model_dump() | {"multipart_mib": value})
+
+
+@pytest.mark.parametrize("wrong_size", [False, True])
+def test_upload_only_can_require_verified_size(
+    monkeypatch: pytest.MonkeyPatch, config: backup.Config, wrong_size: bool
+) -> None:
+    config.verify_upload = True
+    config.cleanup_enabled = False
+    s3 = FakeS3([])
+    s3.free_space = True
+    size = Path(config.filename).stat().st_size
+    head = Mock(return_value={"ContentLength": size + int(wrong_size)})
+    monkeypatch.setattr(s3, "head_object", head, raising=False)
+    wire_main(monkeypatch, config, s3)
+    if wrong_size:
+        with pytest.raises(backup.BackupError, match="Uploaded backup size mismatch"):
+            backup.main()
+    else:
+        assert backup.main() is None
+    head.assert_called_once_with(Bucket=config.bucket_name, Key=s3.upload_args["Key"])
+    assert s3.events == ["upload"]

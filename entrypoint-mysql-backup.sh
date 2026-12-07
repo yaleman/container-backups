@@ -28,19 +28,34 @@ BACKUP_FILE="${BACKUP_PREFIX}-${BACKUP_NAME}-$(date +%Y%m%d-%H%M).tar"
 
 echo "Dumping to ${BACKUP_FILE}..."
 
-cd "$(mktemp -d)" || exit 1
+dump_args=()
+case "${DB_SKIP_SSL:-false}" in
+    true) dump_args+=(--skip-ssl) ;;
+    false) ;;
+    *) echo "DB_SKIP_SSL must be true or false." >&2; exit 1 ;;
+esac
+if [ -n "${DB_NAME}" ]; then
+    if [[ "${DB_NAME}" == -* ]]; then
+        echo "DB_NAME must not start with a hyphen." >&2
+        exit 1
+    fi
+    dump_args+=(--single-transaction --quick --databases "${DB_NAME}")
+else
+    dump_args+=(--all-databases)
+fi
 
-mysqldump \
+backup_dir="$(mktemp -d)"
+trap 'rm -rf -- "${backup_dir}"' EXIT
+cd "${backup_dir}"
+
+MYSQL_PWD="${DB_PASS}" mysqldump \
     --host="${DB_SERVER}" \
     --user="${DB_USER}" \
-    --password="${DB_PASS}" \
     --result-file="${BACKUP_FILE}" \
-    --all-databases
-#Compressing backup file for upload
+    "${dump_args[@]}"
 
-
-if [ ! -f "${BACKUP_FILE}" ]; then
-    echo "Backup file ${BACKUP_FILE} not found. Exiting..."
+if [ ! -s "${BACKUP_FILE}" ]; then
+    echo "Backup file ${BACKUP_FILE} missing or empty. Exiting..."
     exit 1
 fi
 
