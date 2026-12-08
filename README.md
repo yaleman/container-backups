@@ -41,18 +41,15 @@ Environment variables (all S3 settings use the `S3_BACKUP_` prefix):
 - `S3_BACKUP_CLEANUP_ENABLED` - whether to rotate old backups; default true.
   Set false for an upload-only job.
 
-The command attempts upload first, then runs cleanup if enabled, whether upload succeeds or
-fails. It returns success only when both operations succeed; cleanup success does
-not hide an upload failure, and if both fail both errors are reported. A full
-destination can therefore reclaim expired backups after the failed upload, but
-that run still fails and the backup needs another upload attempt. There is no
-automatic retry after cleanup.
+When enabled, cleanup runs only after the upload succeeds, including the
+size check if upload verification is enabled. A failed or unverified upload
+leaves old backups untouched. If the destination is full, free space or
+increase capacity before retrying; a failed run won't reclaim it automatically.
 
-A successfully uploaded backup counts toward `MIN_FILES` when listed. Cleanup
-can delete expired backups even if the new upload failed, according to the same
-retention policy. Configuration and local-file validation must succeed before
-either S3 operation starts. Dump, compression, upload, and cleanup failures
-propagate through the command and shell entrypoints as unsuccessful exits.
+A successfully uploaded backup counts toward `MIN_FILES` when listed.
+Configuration and local-file validation must succeed before either S3 operation
+starts. Dump, compression, upload, and cleanup failures all produce unsuccessful
+exits.
 
 Only final filenames matching `<prefix>-<name>-YYYYMMDD-HHMM.tar.gz` with valid
 UTC dates are eligible in either date mode. Temporary suffixes, unrelated files,

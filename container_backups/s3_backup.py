@@ -161,7 +161,7 @@ def upload_file(s3: BaseClient, config: Config) -> None:
 
 
 class BackupError(RuntimeError):
-    """Combined operation outcome, preserving both original exceptions."""
+    """Identify the failed stage and preserve its original exception."""
 
     def __init__(
         self, upload_error: Exception | None, cleanup_error: Exception | None
@@ -177,7 +177,7 @@ class BackupError(RuntimeError):
 
 
 def main() -> Optional[int]:
-    """Attempt upload and any enabled cleanup, reporting both failures."""
+    """Rotate old backups only after the new backup is successfully uploaded."""
 
     try:
         config = Config.model_validate({})
@@ -223,27 +223,18 @@ def main() -> Optional[int]:
         ),
     )
 
-    upload_error = None
-    cleanup_error = None
-    deleted = None
     try:
         upload_file(s3, config)
     except Exception as error:
-        upload_error = error
+        # If upload or its optional verification fails, preserve existing backups.
+        raise BackupError(error, None) from error
 
-    # Cleanup must run after the upload attempt, including when the destination
-    # is full. Its outcome must not mask a failed upload (or vice versa).
-    if config.cleanup_enabled:
-        try:
-            deleted = clean_up_old_files(s3=s3, config=config)
-        except Exception as error:
-            cleanup_error = error
-
-    if upload_error is not None or cleanup_error is not None:
-        raise BackupError(upload_error, cleanup_error) from (
-            upload_error if upload_error is not None else cleanup_error
-        )
-    return deleted
+    if not config.cleanup_enabled:
+        return None
+    try:
+        return clean_up_old_files(s3=s3, config=config)
+    except Exception as error:
+        raise BackupError(None, error) from error
 
 
 def cli() -> None:
