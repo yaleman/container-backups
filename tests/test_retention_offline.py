@@ -225,7 +225,7 @@ def wire_main(
 
 @pytest.mark.parametrize("upload_fails", [False, True])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
-def test_combined_outcome_and_upload_before_cleanup(
+def test_cleanup_runs_only_after_successful_upload(
     monkeypatch: pytest.MonkeyPatch,
     config: backup.Config,
     upload_fails: bool,
@@ -242,22 +242,22 @@ def test_combined_outcome_and_upload_before_cleanup(
         with pytest.raises(backup.BackupError) as error:
             backup.main()
         assert error.value.upload_error is upload_error
-        assert error.value.cleanup_error is cleanup_error
+        assert error.value.cleanup_error is (None if upload_fails else cleanup_error)
         assert error.value.__cause__ is (
             upload_error if upload_fails else cleanup_error
         )
         assert ("Upload failed: upload unavailable" in str(error.value)) == upload_fails
-        assert (
-            "Cleanup failed: delete unavailable" in str(error.value)
-        ) == cleanup_fails
+        assert ("Cleanup failed: delete unavailable" in str(error.value)) == (
+            cleanup_fails and not upload_fails
+        )
     else:
         assert backup.main() == 1
-    assert s3.events == ["upload", "list", "delete"]
+    assert s3.events == (["upload"] if upload_fails else ["upload", "list", "delete"])
 
 
 @pytest.mark.parametrize("upload_fails", [False, True])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
-def test_cli_final_exit_and_both_error_messages(
+def test_cli_reports_the_failed_stage(
     monkeypatch: pytest.MonkeyPatch,
     config: backup.Config,
     capsys: pytest.CaptureFixture[str],
@@ -277,13 +277,15 @@ def test_cli_final_exit_and_both_error_messages(
         assert error.value.code == 1
     else:
         assert backup.cli() is None
-    assert s3.events == ["upload", "list", "delete"]
+    assert s3.events == (["upload"] if upload_fails else ["upload", "list", "delete"])
     stderr = capsys.readouterr().err
     assert ("Upload failed: original upload problem" in stderr) == upload_fails
-    assert ("Cleanup failed: original cleanup problem" in stderr) == cleanup_fails
+    assert ("Cleanup failed: original cleanup problem" in stderr) == (
+        cleanup_fails and not upload_fails
+    )
 
 
-def test_full_destination_is_cleaned_after_failed_upload_without_hiding_failure(
+def test_full_destination_preserves_backups_after_failed_upload(
     monkeypatch: pytest.MonkeyPatch,
     config: backup.Config,
 ) -> None:
@@ -293,9 +295,9 @@ def test_full_destination_is_cleaned_after_failed_upload_without_hiding_failure(
         backup.main()
     assert error.value.upload_error is not None
     assert error.value.cleanup_error is None
-    assert s3.free_space
-    assert s3.deleted == [[OLD]]
-    assert s3.events == ["upload", "list", "delete"]
+    assert not s3.free_space
+    assert not s3.deleted
+    assert s3.events == ["upload"]
 
 
 @pytest.mark.parametrize("cleanup_fails_during_listing", [False, True])
@@ -440,3 +442,21 @@ def test_upload_only_can_require_verified_size(
         assert backup.main() is None
     head.assert_called_once_with(Bucket=config.bucket_name, Key=s3.upload_args["Key"])
     assert s3.events == ["upload"]
+
+
+def test_cleanup_never_runs_if_upload_verification_fails(
+    monkeypatch: pytest.MonkeyPatch, config: backup.Config
+) -> None:
+    config.verify_upload = True
+    s3 = FakeS3([{"Contents": [{"Key": OLD}]}])
+    s3.free_space = True
+    head = Mock(side_effect=RuntimeError("HEAD failed"))
+    monkeypatch.setattr(s3, "head_object", head, raising=False)
+    wire_main(monkeypatch, config, s3)
+
+    with pytest.raises(backup.BackupError, match="Upload failed: HEAD failed"):
+        backup.main()
+
+    head.assert_called_once_with(Bucket=config.bucket_name, Key=s3.upload_args["Key"])
+    assert s3.events == ["upload"]
+    assert not s3.deleted
