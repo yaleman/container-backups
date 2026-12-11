@@ -6,6 +6,18 @@ Backing up things in containers using other containers. Because it's containers 
 
 This'll dump a full PostgreSQL server.
 
+Use the image tag matching the **database server major version** so the dump
+can be restored to that same PostgreSQL major:
+
+| PostgreSQL server | Image tag |
+| --- | --- |
+| 15 | `ghcr.io/yaleman/container-backups-postgresql:pg15` |
+| 16 | `ghcr.io/yaleman/container-backups-postgresql:pg16` |
+
+The existing `:latest` tag still uses the distribution's default client.
+It is not guaranteed to produce dumps that restore to an older server.
+For reproducible deployments, pin the digest of the matching tag.
+
 Env vars:
 
 - POSTGRESQL_SERVER - the hostname
